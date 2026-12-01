@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEON DODGE — satu prompt, satu game</title>
+<!--
+  THE ONE PROMPT that built this game:
+  "Buatkan game browser kecil satu file: pesawat neon menghindari
+  asteroid yang jatuh, kumpulkan bintang untuk skor, makin lama makin
+  cepat, game over saat tertabrak, bisa restart dengan satu klik."
+  Built by my AI agent from that single prompt, for make.fun's
+  "The agent builds a game from one prompt" bounty.
+-->
+<style>
+  html, body { margin: 0; padding: 0; background: #07070f; height: 100%; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; background: #0a0a18; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="game" width="540" height="960"></canvas>
+<script>
+(function () {
+  var cv = document.getElementById('game');
+  var ctx = cv.getContext('2d');
+  var W = 540, H = 960;
+
+  var params = new URLSearchParams(location.search);
+  var AUTO = params.get('auto') === '1';
+
+  // --- background starfield (fixed, so every run looks the same) ---
+  var bgStars = [];
+  var s;
+  for (s = 0; s < 90; s++) {
+    bgStars.push({ x: (s * 137.5) % W, y: (s * 229.7) % H, r: (s % 3) * 0.6 + 0.6 });
+  }
+
+  var ship = { x: W / 2, y: 850, r: 18 };
+  var asteroids = [];
+  var stars = [];
+  var keys = {};
+  var pointerX = null;
+  var score = 0;
+  var starBonus = 0;
+  var startTime = 0;
+  var lastSpawn = 0;
+  var spawnGap = 700;
+  var over = false;
+  var started = false;
+  var raf = 0;
+
+  function rand(a, b) { return a + Math.random() * (b - a); }
+
+  function spawnAsteroid() {
+    var r = rand(16, 38);
+    asteroids.push({ x: rand(r, W - r), y: -r, r: r, vy: rand(2.2, 3.6), rot: rand(0, 6.28), vr: rand(-0.03, 0.03) });
+  }
+
+  function spawnStar() {
+    stars.push({ x: rand(20, W - 20), y: -20, r: 10, vy: 2.6 });
+  }
+
+  function reset() {
+    asteroids = [];
+    stars = [];
+    ship.x = W / 2;
+    score = 0;
+    starBonus = 0;
+    startTime = performance.now();
+    lastSpawn = startTime;
+    spawnGap = 700;
+    over = false;
+    started = true;
+  }
+
+  function drawShip() {
+    ctx.save();
+    ctx.translate(ship.x, ship.y);
+    ctx.shadowColor = '#00f0ff';
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = '#00f0ff';
+    ctx.beginPath();
+    ctx.moveTo(0, -26);
+    ctx.lineTo(18, 16);
+    ctx.lineTo(0, 6);
+    ctx.lineTo(-18, 16);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawAsteroid(a) {
+    ctx.save();
+    ctx.translate(a.x, a.y);
+    ctx.rotate(a.rot);
+    ctx.fillStyle = '#8a8fa8';
+    ctx.strokeStyle = '#c9cede';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (var i = 0; i < 8; i++) {
+      var ang = (i / 8) * Math.PI * 2;
+      var rr = a.r * (0.8 + ((i * 37) % 10) / 40);
+      var px = Math.cos(ang) * rr, py = Math.sin(ang) * rr;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawStar(st) {
+    ctx.save();
+    ctx.translate(st.x, st.y);
+    ctx.shadowColor = '#ffd94d';
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = '#ffd94d';
+    ctx.beginPath();
+    for (var i = 0; i < 5; i++) {
+      var ang = -Math.PI / 2 + (i / 5) * Math.PI * 2;
+      var ox = Math.cos(ang) * 14, oy = Math.sin(ang) * 14;
+      var ang2 = ang + Math.PI / 5;
+      var ix = Math.cos(ang2) * 6, iy = Math.sin(ang2) * 6;
+      if (i === 0) ctx.moveTo(ox, oy); else ctx.lineTo(ox, oy);
+      ctx.lineTo(ix, iy);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawText(text, x, y, size, color, align) {
+    ctx.font = 'bold ' + size + 'px system-ui, sans-serif';
+    ctx.textAlign = align || 'center';
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+  }
+
+  function autopilot() {
+    // Chase the lowest star, otherwise dodge the lowest asteroid.
+    var target = null, i;
+    for (i = 0; i < stars.length; i++) {
+      if (!target || stars[i].y > target.y) target = stars[i];
+    }
+    if (target && target.y > ship.y - 320) {
+      ship.x += Math.max(-7, Math.min(7, target.x - ship.x));
+      return;
+    }
+    var danger = null;
+    for (i = 0; i < asteroids.length; i++) {
+      var a = asteroids[i];
+      if (a.y < ship.y && a.y > ship.y - 340 && Math.abs(a.x - ship.x) < 90) {
+        if (!danger || a.y > danger.y) danger = a;
+      }
+    }
+    if (danger) {
+      var dir = ship.x < danger.x ? -1 : 1;
+      ship.x += dir * 7;
+    }
+    ship.x = Math.max(24, Math.min(W - 24, ship.x));
+  }
+
+  function step(now) {
+    ctx.fillStyle = '#0a0a18';
+    ctx.fillRect(0, 0, W, H);
+    var i;
+    for (i = 0; i < bgStars.length; i++) {
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.beginPath();
+      ctx.arc(bgStars[i].x, bgStars[i].y, bgStars[i].r, 0, 6.29);
+      ctx.fill();
+    }
+
+    if (!started) {
+      drawText('NEON DODGE', W / 2, 380, 56, '#00f0ff');
+      drawText('satu prompt. satu game.', W / 2, 430, 24, '#ffffff');
+      drawText('Hindari asteroid. Kumpulkan bintang.', W / 2, 500, 22, '#c9cede');
+      drawText('Gerakkan mouse / sentuh / tombol panah.', W / 2, 540, 22, '#c9cede');
+      drawText('KLIK UNTUK MULAI', W / 2, 640, 28, '#ffd94d');
+      raf = requestAnimationFrame(step);
+      return;
+    }
+
+    var elapsed = (now - startTime) / 1000;
+    var speedMul = 1 + elapsed / 45;
+    score = Math.floor(elapsed * 10) + starBonus;
+
+    if (keys.ArrowLeft || keys.a) ship.x -= 8;
+    if (keys.ArrowRight || keys.d) ship.x += 8;
+    if (pointerX !== null) ship.x += Math.max(-12, Math.min(12, pointerX - ship.x));
+    if (AUTO) autopilot();
+    ship.x = Math.max(24, Math.min(W - 24, ship.x));
+
+    if (now - lastSpawn > spawnGap) {
+      spawnAsteroid();
+      if (Math.random() < 0.3) spawnStar();
+      lastSpawn = now;
+      spawnGap = Math.max(280, 700 - elapsed * 12);
+    }
+
+    for (i = asteroids.length - 1; i >= 0; i--) {
+      var a = asteroids[i];
+      a.y += a.vy * speedMul;
+      a.rot += a.vr;
+      if (a.y - a.r > H) asteroids.splice(i, 1);
+    }
+    for (i = stars.length - 1; i >= 0; i--) {
+      var st = stars[i];
+      st.y += st.vy * speedMul;
+      if (st.y - st.r > H) stars.splice(i, 1);
+    }
+
+    for (i = 0; i < asteroids.length; i++) {
+      var dx = asteroids[i].x - ship.x, dy = asteroids[i].y - ship.y;
+      if (dx * dx + dy * dy < (asteroids[i].r + ship.r - 6) * (asteroids[i].r + ship.r - 6)) {
+        over = true;
+      }
+    }
+    for (i = stars.length - 1; i >= 0; i--) {
+      var sdx = stars[i].x - ship.x, sdy = stars[i].y - ship.y;
+      if (sdx * sdx + sdy * sdy < (stars[i].r + ship.r + 6) * (stars[i].r + ship.r + 6)) {
+        starBonus += 25;
+        stars.splice(i, 1);
+      }
+    }
+
+    for (i = 0; i < stars.length; i++) drawStar(stars[i]);
+    for (i = 0; i < asteroids.length; i++) drawAsteroid(asteroids[i]);
+    drawShip();
+
+    drawText('SKOR ' + score, 20, 48, 28, '#ffffff', 'left');
+    drawText('NEON DODGE', W - 20, 48, 20, '#00f0ff', 'right');
+
+    if (over) {
+      ctx.fillStyle = 'rgba(7,7,15,0.72)';
+      ctx.fillRect(0, 0, W, H);
+      drawText('GAME OVER', W / 2, 420, 54, '#ff2d78');
+      drawText('Skor akhir: ' + score, W / 2, 490, 30, '#ffffff');
+      drawText('Klik untuk main lagi', W / 2, 560, 24, '#ffd94d');
+      return;
+    }
+    raf = requestAnimationFrame(step);
+  }
+
+  cv.addEventListener('pointermove', function (e) {
+    var r = cv.getBoundingClientRect();
+    pointerX = (e.clientX - r.left) * (W / r.width);
+  });
+  window.addEventListener('keydown', function (e) { keys[e.key] = true; });
+  window.addEventListener('keyup', function (e) { keys[e.key] = false; });
+  cv.addEventListener('pointerdown', function () {
+    if (!started || over) { reset(); raf = requestAnimationFrame(step); }
+  });
+
+  if (AUTO) { reset(); }
+  raf = requestAnimationFrame(step);
+})();
+</script>
+</body>
+</html>
