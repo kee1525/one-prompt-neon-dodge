@@ -4,8 +4,8 @@
 // post from X. All this program has to do is hand the gate the post's
 // address, by copying POST.json from the repository root into the
 // output directory. It first checks that POST.json parses and really
-// holds an https URL, so a broken placeholder fails loudly instead
-// of silently shipping an empty output.
+// holds an x.com status URL, so a broken placeholder or a mistyped
+// link fails loudly instead of silently shipping an empty output.
 //
 // Outside the grader's container, MAKEFUN_BOT_DIR and
 // MAKEFUN_OUTPUT_DIR stand in for /bot and /output:
@@ -27,8 +27,12 @@ try {
   process.exit(1);
 }
 
-if (typeof post.url !== 'string' || !post.url.startsWith('https://')) {
-  console.error('POST.json holds no https url string');
+if (
+  typeof post.url !== 'string' ||
+  !post.url.startsWith('https://x.com/') ||
+  !/\/status\/\d+/.test(post.url)
+) {
+  console.error('POST.json holds no x.com status url string');
   process.exit(1);
 }
 
